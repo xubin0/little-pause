@@ -1,0 +1,9 @@
+node_modules
+dist
+/Little Pause.app/
+/.macos-build.*/
+*.local
+.DS_Store
+test-results
+playwright-report
+*.tsbuildinfo

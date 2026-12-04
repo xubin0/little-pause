@@ -1,0 +1,44 @@
+import {chromium} from 'playwright';
+import assert from 'node:assert/strict';
+import {completeProfile,URL,readSave,playerAt,walkTo,openTimer} from './helpers.mjs';
+const browser=await chromium.launch({channel:'chrome',headless:true,args:['--enable-webgl','--use-angle=swiftshader']});
+try{
+ const context=await browser.newContext({viewport:{width:1194,height:834},hasTouch:true,isMobile:true,deviceScaleFactor:1});
+ const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.clock.install({time:new Date('2026-11-11T06:00:00Z')});
+ await page.goto(URL);await completeProfile(page);await page.waitForSelector('.room-canvas canvas');assert.ok(await page.getByRole('button',{name:'Start Focus',exact:true}).isVisible());
+ await page.keyboard.press('ArrowUp');await page.waitForTimeout(180);assert.deepEqual(await playerAt(page),{x:10,y:12});
+ await page.getByRole('button',{name:'Start Focus',exact:true}).click();
+ assert.equal(await page.getByRole('button',{name:'25 min',exact:true}).getAttribute('aria-pressed'),'true');
+ assert.ok(await page.getByRole('combobox',{name:'Companion'}).isVisible());
+ await page.getByRole('button',{name:'15 min',exact:true}).click();
+ assert.equal(await page.getByRole('button',{name:'15 min',exact:true}).getAttribute('aria-pressed'),'true');
+ await page.getByRole('button',{name:'Custom',exact:true}).click();
+ const hours=page.getByRole('spinbutton',{name:'Hours',exact:true}),minutes=page.getByRole('spinbutton',{name:'Minutes',exact:true}),seconds=page.getByRole('spinbutton',{name:'Seconds',exact:true});
+ assert.equal(await hours.inputValue(),'00');assert.equal(await minutes.inputValue(),'00');assert.equal(await seconds.inputValue(),'00');assert.ok(await page.getByRole('button',{name:'Start focus',exact:true}).isDisabled());
+ const before=await playerAt(page),cdp=await context.newCDPSession(page),box=await minutes.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
+ await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y-60}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});assert.equal(await minutes.inputValue(),'06');
+ await minutes.focus();await minutes.press('ArrowUp');assert.equal(await minutes.inputValue(),'07');assert.deepEqual(await playerAt(page),before,'timer keys never move the player');
+ await page.getByRole('textbox',{name:/Task/}).fill('Review lecture notes');await hours.fill('01');await minutes.fill('45');await seconds.fill('07');await seconds.blur();await page.screenshot({path:'/tmp/little-pause-time-control.png'});
+ await page.getByRole('button',{name:'Start focus',exact:true}).tap();const started=(await readSave(page)).session.runningSince;assert.equal((await readSave(page)).session.duration,6307);
+ await walkTo(page,{x:17,y:8});await page.keyboard.down('ArrowRight');await page.waitForTimeout(360);await page.keyboard.up('ArrowRight');assert.equal((await readSave(page)).currentRoomId,'sunroom');assert.deepEqual(await playerAt(page),{x:18,y:8});
+ await page.getByRole('button',{name:'Timer options'}).tap();await page.getByRole('button',{name:'Keep going'}).tap();assert.equal((await readSave(page)).session.status,'running');
+ await page.clock.setSystemTime(new Date(started+900050));await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));await page.waitForFunction(()=>JSON.parse(localStorage.getItem('little-pause:save:v1')).rooms.sunroom.visitors.length===1);
+ await page.reload();await page.waitForSelector('.room-canvas canvas');assert.deepEqual(await playerAt(page),{x:18,y:8});assert.match(await page.getByRole('timer').innerText(),/^01:(30:0[0-7]|29:5[0-9])$/);
+ await page.clock.setSystemTime(new Date(started+6308000));await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));await page.getByRole('heading',{name:'Focus complete',exact:true}).waitFor();assert.equal(await page.locator('.guest').count(),7);assert.ok(await page.getByText('70% chance to stay',{exact:true}).isVisible());
+ const name=page.getByRole('textbox',{name:'Animal name'});await name.pressSequentially('wasd');assert.deepEqual(await playerAt(page),{x:18,y:8});await name.fill('Mochi');await page.evaluate(()=>{Math.random=()=>0;});await page.getByRole('button',{name:'Invite to stay',exact:true}).tap();
+ await page.getByRole('heading',{name:'Break',exact:true}).waitFor();assert.equal((await readSave(page)).rooms.sunroom.visitors.length,0);assert.equal((await readSave(page)).kittens[0].name,'Mochi');assert.equal((await readSave(page)).history[0].taskLabel,'Review lecture notes');
+ await minutes.fill('02');await seconds.fill('15');await seconds.blur();await page.getByRole('button',{name:'Begin your break',exact:true}).tap();const breakStarted=(await readSave(page)).session.runningSince;
+ await page.keyboard.press('ArrowLeft');await page.waitForTimeout(180);assert.deepEqual(await playerAt(page),{x:17,y:8});await page.keyboard.press('ArrowRight');await page.waitForTimeout(180);await page.keyboard.press('ArrowRight');await page.waitForTimeout(180);assert.equal((await readSave(page)).currentRoomId,'sunroom','breaks allow walking but lock exits');
+ await page.evaluate(async()=>{await navigator.serviceWorker.ready;});await page.waitForTimeout(1100);await context.setOffline(true);await page.reload();await page.waitForSelector('.room-canvas canvas');assert.equal((await readSave(page)).kittens.length,1);
+ await page.clock.setSystemTime(new Date(breakStarted+135050));await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));await page.waitForFunction(()=>JSON.parse(localStorage.getItem('little-pause:save:v1')).session.status==='idle');
+ await page.keyboard.press('ArrowRight');await page.waitForTimeout(180);assert.equal((await readSave(page)).currentRoomId,'sunroom');await page.keyboard.press('ArrowRight');await page.waitForTimeout(200);assert.equal((await readSave(page)).currentRoomId,'garden');assert.equal((await readSave(page)).kittens[0].roomId,'sunroom','permanent residents never follow through doors');
+ await page.screenshot({path:'/tmp/little-pause-garden-navigation.png'});
+ for(const viewport of [{width:1024,height:768},{width:834,height:1194},{width:390,height:844}]){await page.setViewportSize(viewport);await page.waitForTimeout(150);const fits=await page.evaluate(()=>{const c=document.querySelector('.room-canvas canvas').getBoundingClientRect(),t=document.querySelector('.room-focus').getBoundingClientRect();return Math.abs(c.width/c.height-4/3)<.01&&c.top>=0&&c.bottom<=innerHeight&&t.bottom<=innerHeight&&document.documentElement.scrollWidth<=innerWidth;});assert.ok(fits);}
+ await openTimer(page);await seconds.fill('30');await seconds.blur();await page.getByRole('button',{name:'Start focus',exact:true}).tap();await page.getByRole('button',{name:'Timer options'}).tap();await page.getByRole('button',{name:'Cancel session',exact:true}).tap();assert.equal((await readSave(page)).session.status,'idle');assert.equal((await readSave(page)).kittens.length,1);
+ await page.getByRole('button',{name:'Room goals'}).tap();
+ await page.getByRole('dialog',{name:'Room goals'}).waitFor();
+ await page.getByRole('button',{name:'The Sunroom',exact:true}).tap();
+ assert.ok(await page.getByText('Welcome a resident',{exact:true}).isVisible());
+ assert.deepEqual(errors,[]);console.log('PASS: room-first flow, iPad touch time entry, modal input isolation, walking in focus and breaks, locked exits, completion, adoption, residents, offline recovery, cancellation, and responsive map bounds.');
+ await context.close();
+}finally{await browser.close();}
